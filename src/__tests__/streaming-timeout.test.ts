@@ -26,6 +26,7 @@ describe('streaming timeout', () => {
       systemPrompt: undefined,
       maxToolResultLength: undefined,
       streamChunkTimeoutMs: undefined,
+      signal: undefined,
     };
   });
 

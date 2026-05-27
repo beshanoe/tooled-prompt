@@ -72,5 +72,6 @@ export interface ProviderAdapter<TMessage = unknown> {
     streaming: boolean,
     emitter: TooledPromptEmitter,
     chunkTimeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<ParsedResponse>;
 }

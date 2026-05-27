@@ -8,13 +8,30 @@
  *
  * `chunkTimeoutMs` guards against servers that open a response body but then
  * stall — with no deadline, `reader.read()` would await forever.
+ *
+ * `signal` is the caller-supplied AbortSignal. When it fires we cancel the
+ * reader and throw `DOMException('Aborted', 'AbortError')`, distinct from the
+ * chunk-timeout error.
  */
 export async function* parseSSEStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   chunkTimeoutMs = 30_000,
+  signal?: AbortSignal,
 ): AsyncGenerator<any> {
   const decoder = new TextDecoder();
   let buffer = '';
+
+  if (signal?.aborted) {
+    await reader.cancel().catch(() => {});
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  // One listener for the whole stream; once it fires, the generator unwinds.
+  const abortPromise = signal
+    ? new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      })
+    : null;
 
   while (true) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -25,7 +42,9 @@ export async function* parseSSEStream(
 
     let result: { done: boolean; value?: Uint8Array };
     try {
-      result = await Promise.race([reader.read(), chunkDeadline]);
+      const racers: Promise<{ done: boolean; value?: Uint8Array }>[] = [reader.read(), chunkDeadline];
+      if (abortPromise) racers.push(abortPromise);
+      result = await Promise.race(racers);
     } catch (err) {
       await reader.cancel().catch(() => {});
       throw err;

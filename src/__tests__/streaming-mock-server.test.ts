@@ -86,6 +86,7 @@ function makeConfig(overrides: Partial<ResolvedTooledPromptConfig> = {}): Resolv
     systemPrompt: undefined,
     maxToolResultLength: undefined,
     streamChunkTimeoutMs: undefined,
+    signal: undefined,
     ...overrides,
   };
 }

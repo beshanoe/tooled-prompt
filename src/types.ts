@@ -276,6 +276,13 @@ export interface TooledPromptConfig {
   tools?: ToolFunction[];
   /** Per-chunk deadline for streaming responses. Resets on every chunk; if no chunk arrives within this window the stream aborts. Defaults to 30000ms. */
   streamChunkTimeoutMs?: number;
+  /**
+   * User-supplied AbortSignal. When fired during a call, the in-flight fetch
+   * is aborted, any open response body is cancelled, and the executor throws
+   * `DOMException('Aborted', 'AbortError')`. Distinct from `timeout`, which
+   * throws `Error('Request timeout after Xms')`.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -310,6 +317,8 @@ export interface ResolvedTooledPromptConfig {
   maxToolResultLength: number | undefined;
   /** Per-chunk deadline for streaming responses (ms). Undefined uses the provider default (30000ms). */
   streamChunkTimeoutMs: number | undefined;
+  /** User-supplied AbortSignal for hard cancellation. Optional. */
+  signal: AbortSignal | undefined;
 }
 
 /**

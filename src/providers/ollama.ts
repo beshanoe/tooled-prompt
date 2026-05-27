@@ -169,6 +169,7 @@ export class OllamaProvider implements ProviderAdapter<OllamaMessage> {
     streaming: boolean,
     emitter: TooledPromptEmitter,
     chunkTimeoutMs: number = 30_000,
+    signal?: AbortSignal,
   ): Promise<ParsedResponse> {
     let content = '';
     const toolCalls: ToolCallInfo[] = [];
@@ -180,6 +181,19 @@ export class OllamaProvider implements ProviderAdapter<OllamaMessage> {
       const decoder = new TextDecoder();
       let buffer = '';
 
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {});
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      const abortPromise = signal
+        ? new Promise<never>((_, reject) => {
+            signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+              once: true,
+            });
+          })
+        : null;
+
       while (true) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const chunkDeadline = new Promise<never>((_, reject) => {
@@ -189,7 +203,9 @@ export class OllamaProvider implements ProviderAdapter<OllamaMessage> {
 
         let result: { done: boolean; value?: Uint8Array };
         try {
-          result = await Promise.race([reader.read(), chunkDeadline]);
+          const racers: Promise<{ done: boolean; value?: Uint8Array }>[] = [reader.read(), chunkDeadline];
+          if (abortPromise) racers.push(abortPromise);
+          result = await Promise.race(racers);
         } catch (err) {
           await reader.cancel().catch(() => {});
           throw err;
