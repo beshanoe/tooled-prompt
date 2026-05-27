@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { runToolLoop } from '../executor.js';
+import { parseSSEStream } from '../streaming.js';
 import type { ResolvedTooledPromptConfig } from '../types.js';
 import { TooledPromptEmitter } from '../events.js';
 
@@ -99,4 +100,41 @@ describe('user-supplied AbortSignal', () => {
     const config = { ...baseConfig, timeout: 200 };
     await expect(runToolLoop('hello', [], config, emitter)).rejects.toThrow(/timeout/i);
   }, 5000);
+
+  it('removes its abort listener after the stream completes, so a reused signal does not leak or reject orphaned promises', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const reader = stream.getReader();
+
+    const ac = new AbortController();
+    const removeSpy = vi.spyOn(ac.signal, 'removeEventListener');
+
+    // Track unhandled rejections that would surface from an orphaned abortPromise.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // Consume the whole stream to normal completion (signal never fires here).
+      for await (const _ of parseSSEStream(reader, 30_000, ac.signal)) {
+        /* drain */
+      }
+
+      // The listener must have been removed on completion.
+      expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+
+      // Aborting now must not reject any leftover promise.
+      ac.abort();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

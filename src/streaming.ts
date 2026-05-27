@@ -27,48 +27,56 @@ export async function* parseSSEStream(
   }
 
   // One listener for the whole stream; once it fires, the generator unwinds.
+  // The listener is removed in the finally below so a reused signal doesn't
+  // accumulate listeners (and reject orphaned promises) across iterations.
+  let onAbort: (() => void) | undefined;
   const abortPromise = signal
     ? new Promise<never>((_, reject) => {
-        signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        signal.addEventListener('abort', onAbort, { once: true });
       })
     : null;
 
-  while (true) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const chunkDeadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`SSE chunk timeout after ${chunkTimeoutMs}ms`)), chunkTimeoutMs);
-      timer.unref?.();
-    });
+  try {
+    while (true) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const chunkDeadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`SSE chunk timeout after ${chunkTimeoutMs}ms`)), chunkTimeoutMs);
+        timer.unref?.();
+      });
 
-    let result: { done: boolean; value?: Uint8Array };
-    try {
-      const racers: Promise<{ done: boolean; value?: Uint8Array }>[] = [reader.read(), chunkDeadline];
-      if (abortPromise) racers.push(abortPromise);
-      result = await Promise.race(racers);
-    } catch (err) {
-      await reader.cancel().catch(() => {});
-      throw err;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+      let result: { done: boolean; value?: Uint8Array };
+      try {
+        const racers: Promise<{ done: boolean; value?: Uint8Array }>[] = [reader.read(), chunkDeadline];
+        if (abortPromise) racers.push(abortPromise);
+        result = await Promise.race(racers);
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        throw err;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
 
-    const { done, value } = result;
-    if (done) break;
+      const { done, value } = result;
+      if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
 
-    for (const line of lines) {
-      if (line.startsWith('data: ')) {
-        const data = line.slice(6).trim();
-        if (data === '[DONE]') return;
-        try {
-          yield JSON.parse(data);
-        } catch {
-          // Skip invalid JSON
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          const data = line.slice(6).trim();
+          if (data === '[DONE]') return;
+          try {
+            yield JSON.parse(data);
+          } catch {
+            // Skip invalid JSON
+          }
         }
       }
     }
+  } finally {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
