@@ -54,6 +54,7 @@ const DEFAULTS: ResolvedTooledPromptConfig = {
   systemPrompt: undefined,
   maxToolResultLength: undefined,
   streamChunkTimeoutMs: undefined,
+  signal: undefined,
 };
 
 /**

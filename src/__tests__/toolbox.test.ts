@@ -105,6 +105,7 @@ describe('toolSearch', () => {
         systemPrompt: undefined,
         maxToolResultLength: undefined,
         streamChunkTimeoutMs: undefined,
+        signal: undefined,
       };
     });
 

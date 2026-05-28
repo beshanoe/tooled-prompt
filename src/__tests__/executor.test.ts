@@ -113,6 +113,7 @@ describe('runToolLoop', () => {
       systemPrompt: undefined,
       maxToolResultLength: undefined,
       streamChunkTimeoutMs: undefined,
+      signal: undefined,
     };
   });
 

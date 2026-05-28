@@ -169,6 +169,7 @@ export class OllamaProvider implements ProviderAdapter<OllamaMessage> {
     streaming: boolean,
     emitter: TooledPromptEmitter,
     chunkTimeoutMs: number = 30_000,
+    signal?: AbortSignal,
   ): Promise<ParsedResponse> {
     let content = '';
     const toolCalls: ToolCallInfo[] = [];
@@ -180,69 +181,93 @@ export class OllamaProvider implements ProviderAdapter<OllamaMessage> {
       const decoder = new TextDecoder();
       let buffer = '';
 
-      while (true) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const chunkDeadline = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`NDJSON chunk timeout after ${chunkTimeoutMs}ms`)), chunkTimeoutMs);
-          timer.unref?.();
-        });
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {});
+        throw new DOMException('Aborted', 'AbortError');
+      }
 
-        let result: { done: boolean; value?: Uint8Array };
-        try {
-          result = await Promise.race([reader.read(), chunkDeadline]);
-        } catch (err) {
-          await reader.cancel().catch(() => {});
-          throw err;
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
+      // Listener removed in the finally below so a reused signal doesn't
+      // accumulate listeners (and reject orphaned promises) across iterations.
+      let onAbort: (() => void) | undefined;
+      const abortPromise = signal
+        ? new Promise<never>((_, reject) => {
+            onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+            signal.addEventListener('abort', onAbort, { once: true });
+          })
+        : null;
 
-        const { done, value } = result;
-        if (done) break;
+      try {
+        while (true) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const chunkDeadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`NDJSON chunk timeout after ${chunkTimeoutMs}ms`)),
+              chunkTimeoutMs,
+            );
+            timer.unref?.();
+          });
 
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          if (!line.trim()) continue;
-
-          let parsed: OllamaStreamChunk;
+          let result: { done: boolean; value?: Uint8Array };
           try {
-            parsed = JSON.parse(line);
-          } catch {
-            continue;
+            const racers: Promise<{ done: boolean; value?: Uint8Array }>[] = [reader.read(), chunkDeadline];
+            if (abortPromise) racers.push(abortPromise);
+            result = await Promise.race(racers);
+          } catch (err) {
+            await reader.cancel().catch(() => {});
+            throw err;
+          } finally {
+            if (timer) clearTimeout(timer);
           }
 
-          const message = parsed.message;
-          if (message?.content) {
-            emitter.emit('content', message.content);
-            content += message.content;
-          }
+          const { done, value } = result;
+          if (done) break;
 
-          if (message?.tool_calls) {
-            for (const tc of message.tool_calls) {
-              toolCalls.push({
-                id: `ollama_${toolCalls.length}`,
-                name: tc.function?.name || '',
-                arguments:
-                  typeof tc.function?.arguments === 'string'
-                    ? tc.function.arguments
-                    : JSON.stringify(tc.function?.arguments || {}),
-              });
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            if (!line.trim()) continue;
+
+            let parsed: OllamaStreamChunk;
+            try {
+              parsed = JSON.parse(line);
+            } catch {
+              continue;
             }
-          }
 
-          // Usage arrives in the final chunk (done: true)
-          if (parsed.done) {
-            const promptTokens = parsed.prompt_eval_count ?? 0;
-            const completionTokens = parsed.eval_count ?? 0;
-            if (promptTokens || completionTokens) {
-              usage = { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
+            const message = parsed.message;
+            if (message?.content) {
+              emitter.emit('content', message.content);
+              content += message.content;
             }
-            break;
+
+            if (message?.tool_calls) {
+              for (const tc of message.tool_calls) {
+                toolCalls.push({
+                  id: `ollama_${toolCalls.length}`,
+                  name: tc.function?.name || '',
+                  arguments:
+                    typeof tc.function?.arguments === 'string'
+                      ? tc.function.arguments
+                      : JSON.stringify(tc.function?.arguments || {}),
+                });
+              }
+            }
+
+            // Usage arrives in the final chunk (done: true)
+            if (parsed.done) {
+              const promptTokens = parsed.prompt_eval_count ?? 0;
+              const completionTokens = parsed.eval_count ?? 0;
+              if (promptTokens || completionTokens) {
+                usage = { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
+              }
+              break;
+            }
           }
         }
+      } finally {
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
       }
 
       if (content) {

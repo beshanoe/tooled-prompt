@@ -208,6 +208,23 @@ export async function runToolLoop<T = string>(
       response?.body?.cancel().catch(() => {});
     }, timeout);
 
+    // Wire the caller's AbortSignal into the same internal controller so a
+    // user-initiated abort also runs body.cancel(). We discriminate which
+    // source fired by checking userSignal.aborted before mapping to an error.
+    const userSignal = config.signal;
+    let onUserAbort: (() => void) | undefined;
+    if (userSignal) {
+      if (userSignal.aborted) {
+        clearTimeout(timeoutId);
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      onUserAbort = () => {
+        controller.abort();
+        response?.body?.cancel().catch(() => {});
+      };
+      userSignal.addEventListener('abort', onUserAbort, { once: true });
+    }
+
     let parsed: Awaited<ReturnType<typeof provider.parseResponse>>;
     try {
       try {
@@ -219,6 +236,7 @@ export async function runToolLoop<T = string>(
         });
       } catch (err) {
         if ((err as Error).name === 'AbortError') {
+          if (userSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
           throw new Error(`Request timeout after ${timeout}ms`);
         }
         throw err;
@@ -230,21 +248,25 @@ export async function runToolLoop<T = string>(
       }
 
       try {
-        parsed = await provider.parseResponse(response, useStreaming, emitter, config.streamChunkTimeoutMs);
+        parsed = await provider.parseResponse(response, useStreaming, emitter, config.streamChunkTimeoutMs, userSignal);
       } catch (err) {
         if ((err as Error).name === 'AbortError' || controller.signal.aborted) {
+          if (userSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
           throw new Error(`Request timeout after ${timeout}ms`);
         }
         throw err;
       }
       // If the timer fired during body reading, body.cancel() closed the
       // stream cleanly and parseResponse returned partial content. That's
-      // still a timeout from the caller's perspective.
+      // still a timeout from the caller's perspective — unless the abort
+      // actually came from the user.
       if (controller.signal.aborted) {
+        if (userSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
         throw new Error(`Request timeout after ${timeout}ms`);
       }
     } finally {
       clearTimeout(timeoutId);
+      if (userSignal && onUserAbort) userSignal.removeEventListener('abort', onUserAbort);
     }
     const { content, toolCalls: rawToolCalls } = parsed;
 
@@ -407,6 +429,10 @@ export async function runToolLoop<T = string>(
       const val = returnStore.get();
       if (val !== undefined) return { result: val, messages, usage };
     }
+
+    // Inter-iteration abort check: don't kick off another LLM round-trip
+    // after the caller already cancelled.
+    if (config.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
     iterations++;
   }

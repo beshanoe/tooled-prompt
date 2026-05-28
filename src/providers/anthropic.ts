@@ -197,6 +197,7 @@ export class AnthropicProvider implements ProviderAdapter<AnthropicMessage> {
     streaming: boolean,
     emitter: TooledPromptEmitter,
     chunkTimeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<ParsedResponse> {
     let content = '';
     const toolCalls: ToolCallInfo[] = [];
@@ -208,7 +209,7 @@ export class AnthropicProvider implements ProviderAdapter<AnthropicMessage> {
       let inputTokens = 0;
       let outputTokens = 0;
 
-      for await (const parsed of parseSSEStream(reader, chunkTimeoutMs)) {
+      for await (const parsed of parseSSEStream(reader, chunkTimeoutMs, signal)) {
         switch (parsed.type) {
           case 'message_start': {
             // Initial usage from message_start event

@@ -534,6 +534,17 @@ if ((r2.usage?.cumulative.totalTokens ?? 0) > 4000) {
 
 Usage is `undefined` when the provider doesn't include token counts in the response. When a single prompt invocation triggers multiple LLM requests (tool-loop iterations), the call usage is the sum across all iterations.
 
+### Cancellation
+
+Pass an `AbortSignal` in the per-call config to cancel an in-flight call.
+
+```typescript
+const ac = new AbortController();
+const promise = prompt`...`({ signal: ac.signal });
+
+ac.abort();
+```
+
 ## API Reference
 
 ### `prompt`

@@ -126,6 +126,7 @@ export class OpenAIProvider implements ProviderAdapter<OpenAIMessage> {
     streaming: boolean,
     emitter: TooledPromptEmitter,
     chunkTimeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<ParsedResponse> {
     let content = '';
     let toolCalls: ToolCallInfo[] = [];
@@ -134,7 +135,7 @@ export class OpenAIProvider implements ProviderAdapter<OpenAIMessage> {
     if (streaming && response.body) {
       const reader = response.body.getReader();
 
-      for await (const chunk of parseSSEStream(reader, chunkTimeoutMs)) {
+      for await (const chunk of parseSSEStream(reader, chunkTimeoutMs, signal)) {
         // Capture usage from the final chunk (sent when stream_options.include_usage is true)
         if (chunk.usage) {
           usage = {
